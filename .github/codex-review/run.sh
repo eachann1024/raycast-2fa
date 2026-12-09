@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 用 Mac 上的 Magpie（OpenAI 兼容，经 Tailscale）审核 PR diff。不执行 PR 里的脚本。
 # Codex 0.159.2 只走 Responses API。Bearer 固定为 magpie。不写 auth.json，也不读 CODEX_AUTH_JSON。
-# 先用 group/grok，失败再用 r/codex/gpt-6.2-sol。不回退 ChatGPT，也不使用 VPS Magpie。
+# 先用 group/low，失败再用 r/codex/gpt-6.2-sol。不回退 ChatGPT，也不走公网 Magpie。
 set -euo pipefail
 
 parsed="$(python3 - "${MAGPIE_BASE_URL:-}" <<'PY'
@@ -25,7 +25,7 @@ PY
 read -r MAC_MAGPIE_HOST MAC_MAGPIE_PORT MAGPIE_BASE_URL <<< "$parsed"
 
 if ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$MAC_MAGPIE_HOST" "$MAC_MAGPIE_PORT" 2>/dev/null; then
-  echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
+  echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不走公网 Magpie。" >&2
   exit 1
 fi
 
@@ -129,12 +129,12 @@ attempt_model() {
   fi
 }
 
-if attempt_model "group/grok"; then
+if attempt_model "group/low"; then
   cat "$parsed"
 elif attempt_model "r/codex/gpt-6.2-sol"; then
-  echo "主模型 group/grok 未完成审核，已改用 r/codex/gpt-6.2-sol。" >&2
+  echo "主模型 group/low 未完成审核，已改用 r/codex/gpt-6.2-sol。" >&2
   cat "$parsed"
 else
-  echo "Mac Magpie 上的 group/grok 和 r/codex/gpt-6.2-sol 都没有完成审核。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
+  echo "Magpie 上的 group/low 和 r/codex/gpt-6.2-sol 都没有完成审核。不回退 ChatGPT，也不走公网 Magpie。" >&2
   exit 1
 fi

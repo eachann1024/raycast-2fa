@@ -1,5 +1,5 @@
 # AI 审核使用 Codex CLI 0.159.2，经 Tailscale 连接 Mac 上的 Magpie（OpenAI 兼容）。
-# 地址存放在 Environment release-notes Secrets 中，只允许 Tailscale 内网地址。先用 group/grok，失败再用 r/codex/gpt-6.2-sol。
+# 地址存放在 Environment release-notes Secrets 中，只允许 Tailscale 内网地址。先用 group/low，失败再用 r/codex/gpt-6.2-sol。
 # 不使用 ChatGPT 登录或 CODEX_AUTH_JSON，也不使用 VPS Magpie。Mac Magpie 不可达时直接失败。
 # Tailscale 身份在 Environment release-notes：TS_OAUTH_CLIENT_ID、TS_AUDIENCE。
 # 审核只读默认分支脚本和 PR diff，不执行 PR 代码；沿用原自动合并闸门。
