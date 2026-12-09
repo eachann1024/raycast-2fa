@@ -1,10 +1,8 @@
-# AI 审核使用 Codex CLI 0.159.2，经 Tailscale 连接 Mac 上的 Magpie（OpenAI 兼容）。
-# 地址存放在 Environment release-notes Secrets 中，只允许 Tailscale 内网地址。只用 group/low。
-# 不使用 ChatGPT 登录或 CODEX_AUTH_JSON，也不使用 VPS Magpie。Mac Magpie 不可达时直接失败。
-# Tailscale 身份在 Environment release-notes：TS_OAUTH_CLIENT_ID、TS_AUDIENCE。
-# 审核只读默认分支脚本和 PR diff，不执行 PR 代码；沿用原自动合并闸门。
+# AI 审核使用 Codex CLI，经 Cloudflare Workers VPC 网关（https://ci-ai.cooool.top/v1）调用 VPS Magpie group/low。
+# 通过 GitHub Actions OIDC（id-token: write）免密钥鉴权，无需 Tailscale，也无需仓库/环境 Secret。
+# 审核与合并闸门始终只检出默认分支的可信脚本，不执行 PR 代码。
+# 使用 pull_request 事件（仅限仓库主人 eachann1024 的同仓库 PR），避开公开仓 pull_request_target 默认拦截，fork PR 不进入本任务。
 # workflow_dispatch 仅验收审核结果，不触发合并、评论或标签。
-# 身份缺失、Magpie 不可达、审核异常或输出不合法时失败，自动合并仍按原规则拦截。
 
 name: AI review & auto-merge
 
@@ -15,7 +13,7 @@ on:
         description: '同仓库 PR 编号（只读验收，可选已关闭 PR）'
         required: true
         type: string
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled]
 
 permissions: {}
@@ -43,67 +41,35 @@ env:
 jobs:
   review:
     name: ai-review
-    # 只审同仓库分支、作者是仓库主人的非草稿 PR（作者名与 env.ALLOWED_AUTHORS 保持一致）；labeled 事件只在加的是自动合并标签时才触发
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login == 'eachann1024' &&
+      github.actor == 'eachann1024' &&
       github.event.pull_request.draft == false &&
       (github.event.action != 'labeled' || github.event.label.name == 'bot-automerge')
     runs-on: ubuntu-24.04
-    environment: release-notes
     timeout-minutes: 20
     permissions:
       contents: read
+      id-token: write
       issues: write
       pull-requests: write
-      id-token: write
     steps:
-      - name: Checkout review script from default branch
+      - name: Checkout trusted review script from default branch
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - name: Check Tailscale identity
+      - name: Codex review (VPS Magpie group/low via OIDC)
+        id: pragent
         env:
-          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          TS_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
-        run: |
-          if [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_AUDIENCE" ]; then
-            echo "Environment release-notes 缺少 TS_OAUTH_CLIENT_ID 或 TS_AUDIENCE，无法连接 Mac 上的 Magpie。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
-            exit 1
-          fi
-      - name: Join Tailscale
-        id: tailscale
-        continue-on-error: true
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci-release-notes
-          version: "1.104.4"
-          ping: ${{ secrets.MAC_MAGPIE_HOST }}
-          timeout: 1m
-          retry: "2"
-          args: --shields-up
-      - name: Check Mac Magpie
-        env:
-          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
-        run: |
-          hp="$(python3 -c 'import os; from urllib.parse import urlparse; u=urlparse((os.environ.get("MAGPIE_BASE_URL") or "").strip()); print(u.hostname or "", u.port or "")' 2>/dev/null || true)"
-          read -r host port <<< "$hp"
-          if [ -z "${host:-}" ] || [ -z "${port:-}" ] || ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null; then
-            echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
-            exit 1
-          fi
-      - name: Codex review (Mac Magpie)
-        env:
-          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash .github/codex-review/run.sh > "$RUNNER_TEMP/codex-review.json"
+        run: |
+          bash .github/codex-review/run.sh > "$RUNNER_TEMP/codex-review.json"
       - name: Upload review result
         uses: actions/upload-artifact@v4
         with:
@@ -112,18 +78,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-
   validate:
     name: ai-review-validation
-    # 手动验收仅生成审核结果；不调用合并闸门、不写评论或标签。
-    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'eachann1024'
     runs-on: ubuntu-24.04
-    environment: release-notes
     timeout-minutes: 20
     permissions:
       contents: read
-      pull-requests: read
       id-token: write
+      pull-requests: read
     steps:
       - name: Checkout trusted review script
         uses: actions/checkout@v4
@@ -151,64 +114,21 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f'sha={sha}\n')
           PY
-      - name: Check Tailscale identity
+      - name: Validate Codex review (VPS Magpie group/low via OIDC)
         env:
-          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          TS_AUDIENCE: ${{ secrets.TS_AUDIENCE }}
-        run: |
-          if [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_AUDIENCE" ]; then
-            echo "Environment release-notes 缺少 TS_OAUTH_CLIENT_ID 或 TS_AUDIENCE，无法连接 Mac 上的 Magpie。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
-            exit 1
-          fi
-      - name: Join Tailscale
-        id: tailscale
-        continue-on-error: true
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci-release-notes
-          version: "1.104.4"
-          ping: ${{ secrets.MAC_MAGPIE_HOST }}
-          timeout: 1m
-          retry: "2"
-          args: --shields-up
-      - name: Check Mac Magpie
-        env:
-          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
-        run: |
-          hp="$(python3 -c 'import os; from urllib.parse import urlparse; u=urlparse((os.environ.get("MAGPIE_BASE_URL") or "").strip()); print(u.hostname or "", u.port or "")' 2>/dev/null || true)"
-          read -r host port <<< "$hp"
-          if [ -z "${host:-}" ] || [ -z "${port:-}" ] || ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null; then
-            echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
-            exit 1
-          fi
-      - name: Validate Codex review (Mac Magpie, read-only)
-        env:
-          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ steps.target.outputs.sha }}
         run: |
           bash .github/codex-review/run.sh > "$RUNNER_TEMP/validated-review.json"
-          python3 - <<'PY'
-          import json, os
-          data = json.load(open(os.environ["RUNNER_TEMP"] + "/validated-review.json", encoding="utf-8"))
-          issues = data.get("key_issues_to_review") or []
-          count = len(issues) if isinstance(issues, list) else 0
-          rec = str(data.get("merge_recommendation", ""))
-          risk = str(data.get("risk_level", ""))
-          summary = (
-              "## Codex 审核验收\n\n"
-              f"- merge_recommendation: {rec}\n"
-              f"- risk_level: {risk}\n"
-              f"- key_issues: {count}\n"
-          )
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
-              handle.write(summary)
-          print(f"validation ok recommendation={rec} risk={risk} issues={count}")
-          PY
+          {
+            echo '## Codex 审核验收'
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/validated-review.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload review result
         uses: actions/upload-artifact@v4
         with:
@@ -236,7 +156,7 @@ jobs:
       checks: read
       statuses: read
     steps:
-      # 只检出默认分支上的解析脚本。不检出 PR head，fork 代码不会在 pull_request_target 里执行。
+      # 只检出默认分支上的解析脚本。不检出 PR head，fork 代码不会在 pull_request 里执行。
       - name: Checkout trusted gate scripts from default branch
         uses: actions/checkout@v4
         with:
