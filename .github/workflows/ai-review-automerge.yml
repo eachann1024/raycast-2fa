@@ -1,5 +1,5 @@
 # AI 审核使用 Codex CLI 0.159.2，经 Tailscale 连接 Mac 上的 Magpie（OpenAI 兼容）。
-# 地址只允许 http://100.118.27.43:3425/v1。先用 group/grok，失败再用 r/codex/gpt-6.2-sol。
+# 地址存放在 Environment release-notes Secrets 中，只允许 Tailscale 内网地址。先用 group/grok，失败再用 r/codex/gpt-6.2-sol。
 # 不使用 ChatGPT 登录或 CODEX_AUTH_JSON，也不使用 VPS Magpie。Mac Magpie 不可达时直接失败。
 # Tailscale 身份在 Environment release-notes：TS_OAUTH_CLIENT_ID、TS_AUDIENCE。
 # 审核只读默认分支脚本和 PR diff，不执行 PR 代码；沿用原自动合并闸门。
@@ -82,19 +82,23 @@ jobs:
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci-release-notes
           version: "1.104.4"
-          ping: "100.118.27.43"
+          ping: ${{ secrets.MAC_MAGPIE_HOST }}
           timeout: 1m
           retry: "2"
           args: --shields-up
-      - name: Check Mac Magpie :3425
+      - name: Check Mac Magpie
+        env:
+          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
         run: |
-          if ! timeout 10 bash -c 'echo >/dev/tcp/100.118.27.43/3425'; then
-            echo "Mac 上的 Magpie（100.118.27.43:3425）不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
+          hp="$(python3 -c 'import os; from urllib.parse import urlparse; u=urlparse((os.environ.get("MAGPIE_BASE_URL") or "").strip()); print(u.hostname or "", u.port or "")' 2>/dev/null || true)"
+          read -r host port <<< "$hp"
+          if [ -z "${host:-}" ] || [ -z "${port:-}" ] || ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null; then
+            echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
             exit 1
           fi
       - name: Codex review (Mac Magpie)
         env:
-          MAGPIE_BASE_URL: http://100.118.27.43:3425/v1
+          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -165,19 +169,23 @@ jobs:
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci-release-notes
           version: "1.104.4"
-          ping: "100.118.27.43"
+          ping: ${{ secrets.MAC_MAGPIE_HOST }}
           timeout: 1m
           retry: "2"
           args: --shields-up
-      - name: Check Mac Magpie :3425
+      - name: Check Mac Magpie
+        env:
+          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
         run: |
-          if ! timeout 10 bash -c 'echo >/dev/tcp/100.118.27.43/3425'; then
-            echo "Mac 上的 Magpie（100.118.27.43:3425）不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
+          hp="$(python3 -c 'import os; from urllib.parse import urlparse; u=urlparse((os.environ.get("MAGPIE_BASE_URL") or "").strip()); print(u.hostname or "", u.port or "")' 2>/dev/null || true)"
+          read -r host port <<< "$hp"
+          if [ -z "${host:-}" ] || [ -z "${port:-}" ] || ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null; then
+            echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
             exit 1
           fi
       - name: Validate Codex review (Mac Magpie, read-only)
         env:
-          MAGPIE_BASE_URL: http://100.118.27.43:3425/v1
+          MAGPIE_BASE_URL: ${{ secrets.MAC_MAGPIE_BASE_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr_number }}

@@ -4,20 +4,28 @@
 # 先用 group/grok，失败再用 r/codex/gpt-6.2-sol。不回退 ChatGPT，也不使用 VPS Magpie。
 set -euo pipefail
 
-MAC_MAGPIE_BASE="http://100.118.27.43:3425/v1"
-MAC_MAGPIE_HOST="100.118.27.43"
-MAC_MAGPIE_PORT="3425"
-
-if [ -z "${MAGPIE_BASE_URL:-}" ]; then
-  MAGPIE_BASE_URL="$MAC_MAGPIE_BASE"
-fi
-if [ "$MAGPIE_BASE_URL" != "$MAC_MAGPIE_BASE" ]; then
-  echo "只使用 Mac Magpie（${MAC_MAGPIE_BASE}）。当前地址被拒绝。不使用 VPS Magpie，也不回退 ChatGPT。" >&2
+parsed="$(python3 - "${MAGPIE_BASE_URL:-}" <<'PY'
+import ipaddress, sys
+from urllib.parse import urlparse
+raw = (sys.argv[1] or "").strip().rstrip("/")
+u = urlparse(raw)
+if u.scheme != "http" or not u.hostname or not u.port or u.username or u.password or u.query or u.fragment:
+    raise SystemExit(1)
+if u.path not in ("", "/v1"):
+    raise SystemExit(1)
+ip = ipaddress.ip_address(u.hostname)
+if ip not in ipaddress.ip_network("100.64.0.0/10"):
+    raise SystemExit(1)
+print(f"{u.hostname} {u.port} http://{u.hostname}:{u.port}/v1")
+PY
+)" || {
+  echo "只使用 Tailscale 内网 Mac Magpie 地址。当前地址被拒绝。不使用 VPS Magpie，也不回退 ChatGPT。" >&2
   exit 1
-fi
+}
+read -r MAC_MAGPIE_HOST MAC_MAGPIE_PORT MAGPIE_BASE_URL <<< "$parsed"
 
-if ! timeout 10 bash -c "echo >/dev/tcp/${MAC_MAGPIE_HOST}/${MAC_MAGPIE_PORT}"; then
-  echo "Mac 上的 Magpie（${MAC_MAGPIE_HOST}:${MAC_MAGPIE_PORT}）不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
+if ! timeout 10 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$MAC_MAGPIE_HOST" "$MAC_MAGPIE_PORT" 2>/dev/null; then
+  echo "Mac 上的 Magpie 不可达，审核失败。不回退 ChatGPT，也不使用 VPS Magpie。" >&2
   exit 1
 fi
 
